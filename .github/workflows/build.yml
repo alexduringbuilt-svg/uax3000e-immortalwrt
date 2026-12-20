@@ -101,6 +101,13 @@ jobs:
             CONFIG_PACKAGE_kmod-mt_wifi=y \
             CONFIG_MTK_WPA3_SUPPORT=y \
             CONFIG_MTK_OWE_SUPPORT=y \
+            CONFIG_MTK_WLAN_HOOK=y \
+            CONFIG_MTK_WHNAT_SUPPORT=m \
+            CONFIG_MTK_WIFI_FW_BIN_LOAD=y \
+            CONFIG_MTK_WLAN_SERVICE=y \
+            CONFIG_MTK_MT_MAC=y \
+            CONFIG_MTK_WIFI_MT_MAC=y \
+            CONFIG_MTK_MEMORY_SHRINK=y \
             CONFIG_PACKAGE_kmod-mediatek_hnat=y \
             CONFIG_PACKAGE_kmod-warp=y \
             CONFIG_PACKAGE_luci-app-mtwifi-cfg=y \
@@ -141,7 +148,13 @@ jobs:
       - name: Compile Firmware
         run: |
           cd openwrt
-          echo "Starting compile with $(nproc) threads..."
+          echo "Step 1/3: Building tools & toolchain ($(nproc) threads)..."
+          make -j$(nproc) tools/compile toolchain/compile
+          echo "Step 2/3: Fail-Fast check on Linux 6.6 kernel + MTK closed-source Wi-Fi driver..."
+          make -j$(nproc) target/linux/compile
+          make -j$(nproc) package/kernel/linux/compile package/mtk/drivers/conninfra/compile package/mtk/drivers/warp/compile package/mtk/drivers/wifi-profile/compile
+          make -j$(nproc) package/mtk/drivers/mt_wifi/compile V=s
+          echo "Step 3/3: Building remaining packages & sysupgrade image ($(nproc) threads)..."
           if ! make -j$(nproc); then
             echo "Parallel compile failed; retrying single-threaded with V=s..."
             make -j1 V=s
