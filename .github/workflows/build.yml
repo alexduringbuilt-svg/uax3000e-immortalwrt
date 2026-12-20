@@ -68,12 +68,22 @@ jobs:
           git clone --depth=1 --single-branch --branch="$REPO_BRANCH" "$REPO_URL" openwrt
           echo "SRC_COMMIT=$(git -C openwrt rev-parse --short HEAD)" >> "$GITHUB_ENV"
 
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: openwrt/.ccache
+          key: ccache-uax3000e-${{ env.REPO_BRANCH }}-${{ hashFiles('uax3000e.config') }}
+          restore-keys: |
+            ccache-uax3000e-${{ env.REPO_BRANCH }}-
+
       - name: Update Feeds & Apply Config
         env:
           LAN_IP: ${{ inputs.lan_ip }}
           EMMC_FREQ: ${{ inputs.emmc_freq }}
         run: |
           cd openwrt
+          mkdir -p .ccache
+          CCACHE_DIR="$PWD/.ccache" ccache -M 4G || true
           ./scripts/feeds update -a
           ./scripts/feeds install -a
           cp ../uax3000e.config .config
@@ -137,6 +147,9 @@ jobs:
 
       - name: Package Output
         run: |
+          cd openwrt
+          CCACHE_DIR="$PWD/.ccache" ccache -s || true
+          cd ..
           mkdir -p dist
           cp openwrt/bin/targets/mediatek/filogic/*sysupgrade* dist/ || true
           cp openwrt/bin/targets/mediatek/filogic/sha256sums dist/ || true
