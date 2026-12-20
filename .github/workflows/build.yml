@@ -1,0 +1,164 @@
+name: Build UAX3000E ImmortalWrt 24.10
+
+on:
+  workflow_dispatch:
+    inputs:
+      emmc_freq:
+        description: 'eMMC max frequency (52000000=HighSpeed, 26000000=Legacy safe fallback)'
+        required: true
+        default: '52000000'
+        type: choice
+        options:
+          - '52000000'
+          - '26000000'
+      lan_ip:
+        description: 'Default LAN IP'
+        required: true
+        default: '192.168.100.1'
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  REPO_URL: https://github.com/padavanonly/immortalwrt-mt798x-6.6
+  REPO_BRANCH: openwrt-24.10-6.6
+  TZ: Asia/Shanghai
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+
+    steps:
+      - name: Free Disk Space
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: false
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler flex gawk gcc-multilib \
+            g++-multilib gettext git gperf haveged help2man intltool lib32gcc-s1 \
+            libc6-dev-i386 libelf-dev libfuse-dev libglib2.0-dev libgmp3-dev libltdl-dev \
+            libmpc-dev libmpfr-dev libncurses5-dev libncursesw5-dev libpython3-dev \
+            libreadline-dev libssl-dev libtool lld llvm lrzsz msmtp ninja-build p7zip \
+            p7zip-full patch pkgconf python3 python3-docutils python3-ply python3-pyelftools \
+            python3-setuptools qemu-utils rsync scons squashfs-tools subversion swig \
+            texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev zstd
+          sudo apt-get clean
+          sudo timedatectl set-timezone "$TZ"
+
+      - name: Clone ImmortalWrt Source
+        run: |
+          git clone --depth=1 --single-branch --branch="$REPO_BRANCH" "$REPO_URL" openwrt
+          echo "SRC_COMMIT=$(git -C openwrt rev-parse --short HEAD)" >> "$GITHUB_ENV"
+
+      - name: Update Feeds & Apply Config
+        env:
+          LAN_IP: ${{ inputs.lan_ip }}
+          EMMC_FREQ: ${{ inputs.emmc_freq }}
+        run: |
+          cd openwrt
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+          cp ../uax3000e.config .config
+          chmod +x ../diy-part2.sh
+          ../diy-part2.sh
+          make defconfig
+
+      - name: Verify Critical Config Symbols (Fail Fast)
+        run: |
+          cd openwrt
+          MISSING=0
+          for sym in \
+            CONFIG_TARGET_mediatek_filogic_DEVICE_cmcc_rax3000m-emmc-mtk=y \
+            CONFIG_PACKAGE_firewall4=y \
+            CONFIG_PACKAGE_kmod-mt_wifi=y \
+            CONFIG_PACKAGE_kmod-mediatek_hnat=y \
+            CONFIG_PACKAGE_kmod-warp=y \
+            CONFIG_PACKAGE_luci-app-mtwifi-cfg=y \
+            CONFIG_PACKAGE_luci-app-turboacc-mtk=y \
+            CONFIG_PACKAGE_kmod-usb3=y \
+            CONFIG_PACKAGE_kmod-usb-storage-uas=y \
+            CONFIG_PACKAGE_luci-app-homeproxy=y \
+            CONFIG_PACKAGE_sing-box=y \
+            CONFIG_PACKAGE_adguardhome=y \
+            CONFIG_PACKAGE_luci-app-samba4=y \
+            CONFIG_PACKAGE_luci-app-diskman=y \
+            CONFIG_PACKAGE_luci-app-nlbwmon=y \
+            CONFIG_PACKAGE_luci-app-ttyd=y \
+            CONFIG_PACKAGE_luci-theme-argon=y \
+            CONFIG_PACKAGE_mmc-utils=y \
+            CONFIG_PACKAGE_smartmontools=y \
+            CONFIG_PACKAGE_iperf3=y
+          do
+            if ! grep -qx "$sym" .config; then
+              echo "MISSING: $sym"
+              MISSING=1
+            else
+              echo "OK: $sym"
+            fi
+          done
+          if grep -qx "CONFIG_PACKAGE_kmod-mt7915e=y" .config; then
+            echo "CONFLICT: open-source kmod-mt7915e should not be enabled!"
+            MISSING=1
+          fi
+          [ "$MISSING" -eq 0 ] || exit 1
+
+      - name: Download Sources
+        run: |
+          cd openwrt
+          make download -j$(nproc) || make download -j1
+          find dl -size -1024c -delete
+
+      - name: Compile Firmware
+        run: |
+          cd openwrt
+          echo "Starting compile with $(nproc) threads..."
+          if ! make -j$(nproc); then
+            echo "Parallel compile failed; retrying single-threaded with V=s..."
+            make -j1 V=s
+          fi
+
+      - name: Package Output
+        run: |
+          mkdir -p dist
+          cp openwrt/bin/targets/mediatek/filogic/*sysupgrade* dist/ || true
+          cp openwrt/bin/targets/mediatek/filogic/sha256sums dist/ || true
+          cp openwrt/bin/targets/mediatek/filogic/config.buildinfo dist/ || true
+          cp openwrt/bin/targets/mediatek/filogic/*.manifest dist/ || true
+          ls -lh dist/
+          echo "BUILD_TAG=uax3000e-${{ inputs.emmc_freq == '52000000' && '52mhz' || '26mhz' }}-$(date +%Y%m%d-%H%M)" >> "$GITHUB_ENV"
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.BUILD_TAG }}
+          path: dist/*
+          retention-days: 30
+
+      - name: Publish Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$BUILD_TAG" dist/* \
+            --title "UAX3000E ImmortalWrt 24.10 (${{ inputs.emmc_freq == '52000000' && '52MHz' || '26MHz' }})" \
+            --notes "Source: padavanonly/immortalwrt-mt798x-6.6@${SRC_COMMIT} (openwrt-24.10-6.6)
+          Profile: cmcc_rax3000m-emmc-mtk (patched: 1GB RAM, no-sd/no-sdio, eMMC ${{ inputs.emmc_freq }} Hz)
+          Default LAN IP: ${{ inputs.lan_ip }} (root / no password)
+          Warning: Flash ONLY sysupgrade.bin via U-Boot Web UI or sysupgrade -n. DO NOT touch BL2 / GPT / FIP / factory."
