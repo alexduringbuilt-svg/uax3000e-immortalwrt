@@ -111,6 +111,10 @@ jobs:
             CONFIG_PACKAGE_kmod-mediatek_hnat=y \
             CONFIG_PACKAGE_kmod-warp=y \
             CONFIG_PACKAGE_luci-app-mtwifi-cfg=y \
+            CONFIG_PACKAGE_wifi-scripts=y \
+            CONFIG_PACKAGE_wifi-dats=y \
+            CONFIG_PACKAGE_mtwifi-cfg=y \
+            CONFIG_PACKAGE_luci-ssl-openssl=y \
             CONFIG_PACKAGE_luci-app-turboacc-mtk=y \
             CONFIG_PACKAGE_kmod-usb3=y \
             CONFIG_PACKAGE_kmod-usb-storage-uas=y \
@@ -133,10 +137,17 @@ jobs:
               echo "OK: $sym"
             fi
           done
-          if grep -qx "CONFIG_PACKAGE_kmod-mt7915e=y" .config; then
-            echo "CONFLICT: open-source kmod-mt7915e should not be enabled!"
-            MISSING=1
-          fi
+          for conflict in \
+            CONFIG_PACKAGE_kmod-mt7915e=y \
+            CONFIG_PACKAGE_wifi-profile=y \
+            CONFIG_PACKAGE_luci-ssl=y \
+            CONFIG_PACKAGE_libustream-mbedtls=y
+          do
+            if grep -qx "$conflict" .config; then
+              echo "CONFLICT: $conflict should NOT be enabled!"
+              MISSING=1
+            fi
+          done
           [ "$MISSING" -eq 0 ] || exit 1
 
       - name: Download Sources
@@ -152,7 +163,7 @@ jobs:
           make -j$(nproc) tools/compile toolchain/compile
           echo "Step 2/3: Fail-Fast check on Linux 6.6 kernel + MTK closed-source Wi-Fi driver..."
           make -j$(nproc) target/linux/compile
-          make -j$(nproc) package/kernel/linux/compile package/mtk/drivers/conninfra/compile package/mtk/drivers/warp/compile package/mtk/drivers/wifi-profile/compile
+          make -j$(nproc) package/kernel/linux/compile package/mtk/drivers/conninfra/compile package/mtk/drivers/warp/compile
           make -j$(nproc) package/mtk/drivers/mt_wifi/compile V=s
           echo "Step 3/3: Building remaining packages & sysupgrade image ($(nproc) threads)..."
           if ! make -j$(nproc); then
